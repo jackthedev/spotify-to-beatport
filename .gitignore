@@ -1,0 +1,25 @@
+.env
+sync.log
+__pycache__/
+*.pyc
+.venv/
+dist/
+**/*.egg-info/
+.eggs/
+build/
+.pytest_cache/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Runtime data (tokens, logs, playlist mappings)
+data/
+
+# Memory bank and Claude config
+memory-bank/
+.claude/

@@ -1,0 +1,185 @@
+"""Shared OAuth2 base class and callback server for API clients."""
+
+import time
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
+
+import httpx
+
+from .config import load_token, save_token
+
+
+def run_oauth_callback(port: int, state: str) -> str | None:
+    """Start a local HTTP server, wait for the OAuth redirect, return the auth code.
+
+    After the user authenticates in their browser, the OAuth provider redirects
+    back to localhost with an authorization code in the query string.
+    """
+    auth_code = None
+
+    class CallbackHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            nonlocal auth_code
+            qs = parse_qs(urlparse(self.path).query)
+
+            # Verify the state param matches to prevent CSRF attacks
+            if qs.get("state", [None])[0] != state:
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b"State mismatch")
+                return
+
+            # Extract the authorization code from the callback
+            auth_code = qs.get("code", [None])[0]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<h2>Authenticated! You can close this tab.</h2>")
+
+        def log_message(self, *args):
+            """Suppress default HTTP server logging."""
+            pass
+
+    # Handle exactly one request (the OAuth callback), then shut down
+    server = HTTPServer(("127.0.0.1", port), CallbackHandler)
+    server.handle_request()
+    server.server_close()
+    return auth_code
+
+
+class OAuthClient:
+    """Base class for OAuth2 API clients.
+
+    Handles token persistence, automatic refresh, and authenticated HTTP requests.
+    Subclasses implement service-specific auth flows (Spotify PKCE, Beatport login).
+    """
+
+    # Subclasses must set these
+    SERVICE_NAME: str = ""
+    TOKEN_URL: str = ""
+    API_BASE: str = ""
+
+    def __init__(self, client_id: str, client_secret: str):
+        if not self.SERVICE_NAME or not self.TOKEN_URL or not self.API_BASE:
+            raise NotImplementedError(
+                f"{type(self).__name__} must define SERVICE_NAME, TOKEN_URL, and API_BASE"
+            )
+        self.client_id = client_id
+        self.client_secret = client_secret
+        # Load any previously saved token from disk
+        self._token = load_token(self.SERVICE_NAME)
+        self._http = httpx.Client(timeout=30)
+
+    @property
+    def is_authenticated(self) -> bool:
+        return self._token is not None
+
+    @property
+    def _is_token_valid(self) -> bool:
+        """Check if the current access token is still within its expiry window."""
+        if not self._token:
+            return False
+        return time.time() < self._token.get("expires_at", 0)
+
+    def _refresh_access_token(self):
+        """Use the refresh token to obtain a new access token."""
+        refresh_token = self._token.get("refresh_token")
+        if not refresh_token:
+            raise SystemExit(f"No refresh token. Run: spotify-beatport auth {self.SERVICE_NAME}")
+
+        # Build the request — subclasses can customise payload/headers
+        data, headers = self._build_refresh_request(refresh_token)
+        resp = self._http.post(self.TOKEN_URL, data=data, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+
+        # Expire 60s early to avoid edge-case token expiry mid-request
+        data["expires_at"] = time.time() + data.get("expires_in", 3600) - 60
+
+        # Some OAuth servers don't return a new refresh token — keep the old one
+        if "refresh_token" not in data:
+            data["refresh_token"] = refresh_token
+
+        self._token = data
+        save_token(self.SERVICE_NAME, data)
+
+    def _build_refresh_request(self, refresh_token: str) -> tuple[dict, dict]:
+        """Build the refresh token request payload and headers.
+
+        Returns (form_data, extra_headers). Subclasses override for
+        service-specific requirements (e.g. Beatport needs a Bearer header).
+        """
+        return {
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": self.client_id,
+            "client_secret": self.client_secret,
+        }, {}
+
+    def _get_headers(self) -> dict:
+        """Return auth headers, refreshing the token if expired."""
+        if not self._is_token_valid:
+            if self._token and self._token.get("refresh_token"):
+                self._refresh_access_token()
+            else:
+                raise SystemExit(f"Not authenticated. Run: spotify-beatport auth {self.SERVICE_NAME}")
+        return {"Authorization": f"Bearer {self._token['access_token']}"}
+
+    # --- Authenticated HTTP helpers ---
+
+    def _api_get(self, path: str, params: dict = None) -> dict:
+        resp = self._http.get(f"{self.API_BASE}{path}", headers=self._get_headers(), params=params)
+        resp.raise_for_status()
+        return resp.json()
+
+    def _api_post(self, path: str, json_data: dict = None) -> dict:
+        resp = self._http.post(
+            f"{self.API_BASE}{path}",
+            headers={**self._get_headers(), "Content-Type": "application/json"},
+            json=json_data,
+        )
+        resp.raise_for_status()
+        # Some endpoints return 204 No Content (e.g. adding tracks to a playlist)
+        if resp.status_code == 204:
+            return {}
+        return resp.json()
+
+    def _api_delete(self, path: str, json_data: dict = None) -> dict:
+        resp = self._http.request(
+            "DELETE",
+            f"{self.API_BASE}{path}",
+            headers={**self._get_headers(), "Content-Type": "application/json"},
+            json=json_data,
+        )
+        resp.raise_for_status()
+        if resp.status_code == 204:
+            return {}
+        # Some delete endpoints return a body, some don't
+        try:
+            return resp.json()
+        except Exception:
+            return {}
+
+    def _exchange_code(self, auth_code: str, redirect_uri: str, **extra_data) -> dict:
+        """Exchange an authorization code for access + refresh tokens.
+
+        This is the final step in the OAuth2 authorization code flow.
+        Extra kwargs are passed through (e.g. code_verifier for PKCE).
+        """
+        resp = self._http.post(
+            self.TOKEN_URL,
+            data={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "redirect_uri": redirect_uri,
+                "client_id": self.client_id,
+                **extra_data,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        # Expire 60s early, same as refresh
+        data["expires_at"] = time.time() + data.get("expires_in", 3600) - 60
+        self._token = data
+        save_token(self.SERVICE_NAME, data)
+        return data

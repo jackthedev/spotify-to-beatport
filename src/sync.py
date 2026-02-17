@@ -1,0 +1,97 @@
+"""Sync orchestrator: ties Spotify, Beatport, and matcher together."""
+
+import io
+
+import click
+
+from .beatport import BeatportClient
+from .config import save_unmatched, load_unmatched
+from .matcher import match_track
+from .spotify import SpotifyClient
+
+
+def _log(msg: str, log_buf: io.StringIO | None):
+    """Append to the log buffer (file only, not console)."""
+    if log_buf is not None:
+        log_buf.write(msg + "\n")
+
+
+def sync_playlist(
+    spotify: SpotifyClient,
+    beatport: BeatportClient,
+    spotify_playlist_id: str,
+    beatport_playlist_name: str,
+    beatport_playlist_id: int | None = None,
+    log_buf: io.StringIO | None = None,
+) -> dict:
+    """Sync a single Spotify playlist to Beatport.
+
+    Deletes the existing Beatport playlist and recreates it fresh each sync.
+    This guarantees no dupes and no stale tracks.
+    """
+    # 1. Fetch Spotify tracks
+    sp_tracks = spotify.get_playlist_tracks(spotify_playlist_id)
+    _log(f"Found {len(sp_tracks)} tracks on Spotify", log_buf)
+
+    # 2. Delete existing Beatport playlist if it exists
+    if beatport_playlist_id:
+        try:
+            beatport.delete_playlist(beatport_playlist_id)
+            _log(f"Deleted old Beatport playlist (id={beatport_playlist_id})", log_buf)
+        except Exception as e:
+            _log(f"Could not delete old playlist (id={beatport_playlist_id}): {e}", log_buf)
+
+    # 3. Create fresh Beatport playlist
+    created = beatport.create_playlist(beatport_playlist_name)
+    bp_playlist_id = created["id"]
+    _log(f"Created Beatport playlist: {beatport_playlist_name} (id={bp_playlist_id})", log_buf)
+
+    # 4. Match each Spotify track (progress bar on console, details to log file)
+    matched_ids = []
+    seen_bp_ids = set()  # Prevent duplicate Beatport tracks
+    unmatched_tracks = []
+
+    with click.progressbar(sp_tracks, label="  Matching", show_pos=True, show_eta=False) as bar:
+        for sp_track in bar:
+            artist_str = ", ".join(sp_track["artists"])
+            bp_track = match_track(sp_track, beatport)
+
+            if bp_track:
+                bp_id = bp_track["id"]
+                mix_label = bp_track.get("mix_name", "")
+                mix_str = f" ({mix_label})" if mix_label else ""
+                if bp_id in seen_bp_ids:
+                    _log(f"  {artist_str} - {sp_track['name']}... matched{mix_str} (skipped - already in playlist)", log_buf)
+                else:
+                    _log(f"  {artist_str} - {sp_track['name']}... matched{mix_str}", log_buf)
+                    matched_ids.append(bp_id)
+                    seen_bp_ids.add(bp_id)
+            else:
+                _log(f"  {artist_str} - {sp_track['name']}... not found", log_buf)
+                unmatched_tracks.append({
+                    "name": sp_track["name"],
+                    "artists": sp_track["artists"],
+                    "spotify_id": sp_track["spotify_id"],
+                })
+
+    # 5. Add all matched tracks to the fresh playlist
+    added = 0
+    if matched_ids:
+        batch_size = 50
+        for i in range(0, len(matched_ids), batch_size):
+            batch = matched_ids[i : i + batch_size]
+            beatport.add_tracks_to_playlist(bp_playlist_id, batch)
+            added += len(batch)
+
+    # 6. Save unmatched tracks
+    all_unmatched = load_unmatched()
+    all_unmatched[beatport_playlist_name] = unmatched_tracks
+    save_unmatched(all_unmatched)
+
+    return {
+        "beatport_playlist_id": bp_playlist_id,
+        "matched": len(matched_ids),
+        "unmatched": len(unmatched_tracks),
+        "added": added,
+        "unmatched_tracks": unmatched_tracks,
+    }
