@@ -23,3 +23,4 @@ data/
 # Memory bank and Claude config
 memory-bank/
 .claude/
+CLAUDE.md

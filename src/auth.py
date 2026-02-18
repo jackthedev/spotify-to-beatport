@@ -47,6 +47,23 @@ def run_oauth_callback(port: int, state: str) -> str | None:
     return auth_code
 
 
+def ensure_authenticated(client: "OAuthClient") -> bool:
+    """Check if a client can make authenticated requests without user interaction.
+
+    Returns True if the token is valid or was successfully refreshed.
+    Returns False if re-authentication is needed (no token or refresh failed).
+    """
+    if client._is_token_valid:
+        return True
+    if client._token and client._token.get("refresh_token"):
+        try:
+            client._refresh_access_token()
+            return True
+        except Exception:
+            return False
+    return False
+
+
 class OAuthClient:
     """Base class for OAuth2 API clients.
 
@@ -66,6 +83,7 @@ class OAuthClient:
             )
         self.client_id = client_id
         self.client_secret = client_secret
+        self.on_retry = None  # Optional callback(wait_seconds) for rate limit visibility
         # Load any previously saved token from disk
         self._token = load_token(self.SERVICE_NAME)
         self._http = httpx.Client(timeout=30)
@@ -127,14 +145,34 @@ class OAuthClient:
 
     # --- Authenticated HTTP helpers ---
 
+    MAX_RETRIES = 5
+
+    def _request_with_retry(self, method: str, url: str, **kwargs) -> httpx.Response:
+        """Execute an HTTP request with automatic retry on 429 rate limits.
+
+        Respects Retry-After header if present, otherwise uses exponential backoff.
+        """
+        for attempt in range(self.MAX_RETRIES):
+            resp = self._http.request(method, url, **kwargs)
+            if resp.status_code != 429:
+                return resp
+            try:
+                wait = min(int(resp.headers.get("Retry-After", 2 ** attempt)), 30)
+            except (ValueError, TypeError):
+                wait = 2 ** attempt
+            if self.on_retry:
+                self.on_retry(wait)
+            time.sleep(wait)
+        return resp  # final attempt, let caller handle the status
+
     def _api_get(self, path: str, params: dict = None) -> dict:
-        resp = self._http.get(f"{self.API_BASE}{path}", headers=self._get_headers(), params=params)
+        resp = self._request_with_retry("GET", f"{self.API_BASE}{path}", headers=self._get_headers(), params=params)
         resp.raise_for_status()
         return resp.json()
 
     def _api_post(self, path: str, json_data: dict = None) -> dict:
-        resp = self._http.post(
-            f"{self.API_BASE}{path}",
+        resp = self._request_with_retry(
+            "POST", f"{self.API_BASE}{path}",
             headers={**self._get_headers(), "Content-Type": "application/json"},
             json=json_data,
         )
@@ -145,9 +183,8 @@ class OAuthClient:
         return resp.json()
 
     def _api_delete(self, path: str, json_data: dict = None) -> dict:
-        resp = self._http.request(
-            "DELETE",
-            f"{self.API_BASE}{path}",
+        resp = self._request_with_retry(
+            "DELETE", f"{self.API_BASE}{path}",
             headers={**self._get_headers(), "Content-Type": "application/json"},
             json=json_data,
         )

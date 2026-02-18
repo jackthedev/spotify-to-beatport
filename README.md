@@ -55,49 +55,23 @@ For Beatport, the `client_id` comes from Beatport's API docs page. Visit `https:
 
 ## Usage
 
-### 1. Authenticate (one-time)
+### Quick start
 
 ```bash
-spotify-beatport auth spotify
-spotify-beatport auth beatport
+spotify-beatport run
 ```
 
-Spotify opens your browser to log in. Beatport authenticates using the username/password from your `.env` file. Tokens are saved locally and refreshed automatically.
-
-### 2. Add playlists to sync
-
-```bash
-spotify-beatport add
-```
-
-Lists your Spotify playlists and lets you pick which ones to sync. Selections are saved so you only do this once per playlist. Newly added playlists sync automatically.
-
-### 3. Sync
-
-```bash
-spotify-beatport sync
-```
-
-Syncs all saved playlists. Run this whenever you've added new tracks on Spotify and want them on Beatport.
-
-```
-My Playlist
-  Matching  [####################################]  45/45
-  43/45 matched, 43 added
-
-Sync complete!
-Log saved to sync.log
-```
-
-Each sync run saves a full log to `sync.log` in the project root (overwritten each run).
+This single command handles everything: checks auth (re-authenticates if needed), lets you add playlists if none are saved, and syncs. A live table shows progress across all playlists.
 
 To pick specific playlists to sync:
 
 ```bash
-spotify-beatport sync -p
+spotify-beatport run -p
 ```
 
-### 4. Review unmatched tracks
+Each sync run saves a full log to `sync.log` in the project root (overwritten each run).
+
+### Review unmatched tracks
 
 ```bash
 spotify-beatport unmatched
@@ -110,6 +84,8 @@ Shows tracks from the last sync that couldn't be found on Beatport. These are ty
 ```bash
 spotify-beatport status    # show saved playlist mappings
 spotify-beatport remove    # remove a playlist mapping
+spotify-beatport auth spotify   # re-authenticate Spotify
+spotify-beatport auth beatport  # re-authenticate Beatport
 ```
 
 ## Track matching
@@ -124,13 +100,16 @@ Tracks are matched by searching Beatport's catalog using the first artist name a
 
 The matcher trusts your Spotify playlist -- if you have a live version, acappella, or radio edit, it will find that version on Beatport rather than substituting a different mix.
 
-## Roadmap
+## Known issues
 
-- [ ] **Single-flow command** — one command that checks auth, re-authenticates if needed, and syncs. No separate `auth` step. Nicer interactive prompts (Rich or InquirerPy).
-- [ ] **Dry-run mode** (`sync --dry-run`) — preview matches without creating/modifying playlists
-- [ ] **Parallel matching** — match tracks concurrently to speed up large playlists
-- [ ] **Retry on transient errors** — automatic retry with backoff for Beatport 500s
-- [ ] **Rich CLI output** — colored output, better progress bars, tables for status/unmatched
+- **Spotify rate limits** — Development Mode apps have a low rate limit. Syncing large playlists back-to-back can trigger 429s. The tool retries automatically, but you may need to wait a few minutes between runs.
+- **No parallel matching** — sequential only, since parallel requests would hit rate limits faster.
+
+## TODO
+
+- **Playlist caching via `snapshot_id`** — cache Spotify tracks locally after first fetch. On subsequent runs, compare `snapshot_id` from `GET /me/playlists` to detect changes. Only call `GET /playlists/{id}/items` for playlists that have actually changed. Dramatically reduces Spotify API calls.
+- **Offline/cache-only mode** — `--offline` or `--cached` flag to skip Spotify entirely and sync from local cache. Useful when rate limited.
+- **Dry-run mode** — preview matches without creating/modifying Beatport playlists.
 
 ## Acknowledgements
 
