@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.sync import sync_playlist
+from src.sync import sync_playlist, get_tracks_with_cache
 
 
 @pytest.fixture
@@ -196,3 +196,101 @@ class TestSyncPlaylist:
         )
 
         assert result["beatport_playlist_id"] == 555
+
+    @patch("src.sync.save_unmatched")
+    @patch("src.sync.load_unmatched", return_value={})
+    @patch("src.sync.match_track")
+    def test_cached_tracks_skips_spotify_fetch(self, mock_match, mock_load_um, mock_save_um, mock_beatport):
+        """When cached_tracks is provided, spotify client is not called."""
+        cached = [
+            {"spotify_id": "sp1", "name": "Track A", "artists": ["Artist 1"]},
+            {"spotify_id": "sp2", "name": "Track B", "artists": ["Artist 2"]},
+        ]
+        mock_match.side_effect = [
+            {"id": 101, "name": "Track A", "mix_name": ""},
+            {"id": 102, "name": "Track B", "mix_name": ""},
+        ]
+
+        result = sync_playlist(
+            None, mock_beatport, "sp_pl_1", "Test", cached_tracks=cached,
+        )
+
+        assert result["matched"] == 2
+
+    @patch("src.sync.save_unmatched")
+    @patch("src.sync.load_unmatched", return_value={})
+    @patch("src.sync.match_track")
+    def test_no_spotify_no_cache_raises(self, mock_match, mock_load_um, mock_save_um, mock_beatport):
+        """Must provide either spotify client or cached_tracks."""
+        with pytest.raises(ValueError, match="Either spotify client or cached_tracks"):
+            sync_playlist(None, mock_beatport, "sp_pl_1", "Test")
+
+
+class TestGetTracksWithCache:
+    @patch("src.sync.save_track_cache")
+    @patch("src.sync.load_track_cache")
+    def test_cache_hit(self, mock_load, mock_save):
+        """Matching snapshot_id returns cached tracks without calling Spotify."""
+        cached_tracks = [{"spotify_id": "sp1", "name": "Track A", "artists": ["Artist"]}]
+        mock_load.return_value = {
+            "pl_1": {"snapshot_id": "snap_abc", "tracks": cached_tracks}
+        }
+        spotify = MagicMock()
+
+        tracks, from_cache = get_tracks_with_cache(spotify, "pl_1", "snap_abc")
+
+        assert from_cache is True
+        assert tracks == cached_tracks
+        spotify.get_playlist_tracks.assert_not_called()
+        mock_save.assert_not_called()
+
+    @patch("src.sync.save_track_cache")
+    @patch("src.sync.load_track_cache")
+    def test_cache_miss_empty(self, mock_load, mock_save):
+        """No cache entry fetches from Spotify and saves cache."""
+        mock_load.return_value = {}
+        spotify = MagicMock()
+        fetched = [{"spotify_id": "sp1", "name": "Track A", "artists": ["Artist"]}]
+        spotify.get_playlist_tracks.return_value = fetched
+
+        tracks, from_cache = get_tracks_with_cache(spotify, "pl_1", "snap_abc")
+
+        assert from_cache is False
+        assert tracks == fetched
+        spotify.get_playlist_tracks.assert_called_once_with("pl_1")
+        mock_save.assert_called_once()
+        saved = mock_save.call_args[0][0]
+        assert saved["pl_1"]["snapshot_id"] == "snap_abc"
+        assert saved["pl_1"]["tracks"] == fetched
+
+    @patch("src.sync.save_track_cache")
+    @patch("src.sync.load_track_cache")
+    def test_cache_miss_changed_snapshot(self, mock_load, mock_save):
+        """Different snapshot_id triggers a fresh fetch."""
+        mock_load.return_value = {
+            "pl_1": {"snapshot_id": "old_snap", "tracks": [{"spotify_id": "old"}]}
+        }
+        spotify = MagicMock()
+        fetched = [{"spotify_id": "sp1", "name": "Track A", "artists": ["Artist"]}]
+        spotify.get_playlist_tracks.return_value = fetched
+
+        tracks, from_cache = get_tracks_with_cache(spotify, "pl_1", "new_snap")
+
+        assert from_cache is False
+        assert tracks == fetched
+
+    @patch("src.sync.save_track_cache")
+    @patch("src.sync.load_track_cache")
+    def test_empty_snapshot_always_fetches(self, mock_load, mock_save):
+        """Empty snapshot_id should always fetch fresh."""
+        mock_load.return_value = {
+            "pl_1": {"snapshot_id": "", "tracks": [{"spotify_id": "old"}]}
+        }
+        spotify = MagicMock()
+        fetched = [{"spotify_id": "sp1", "name": "New", "artists": ["Artist"]}]
+        spotify.get_playlist_tracks.return_value = fetched
+
+        tracks, from_cache = get_tracks_with_cache(spotify, "pl_1", "")
+
+        assert from_cache is False
+        assert tracks == fetched

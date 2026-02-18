@@ -61,12 +61,20 @@ For Beatport, the `client_id` comes from Beatport's API docs page. Visit `https:
 spotify-beatport run
 ```
 
-This single command handles everything: authenticates both services, shows your saved playlists, and lets you sync or add more. After adding new playlists you can choose to sync just the new ones or all of them. A live table shows progress across all playlists.
+This single command handles everything: authenticates both services, shows your saved playlists, and lets you sync, add, or remove playlists. After adding new playlists you can choose to sync just the new ones or all of them. A live table shows progress across all playlists.
+
+Tracks are cached locally after the first fetch. On subsequent runs, only playlists that have changed on Spotify are re-fetched — dramatically reducing API calls.
 
 To pick specific playlists to sync:
 
 ```bash
 spotify-beatport run -p
+```
+
+To sync from cached data without connecting to Spotify (useful when rate-limited):
+
+```bash
+spotify-beatport run --offline
 ```
 
 Each sync run saves a full log to `sync.log` in the project root (overwritten each run).
@@ -107,9 +115,7 @@ The matcher trusts your Spotify playlist -- if you have a live version, acappell
 
 ## TODO
 
-- **Playlist caching via `snapshot_id`** — cache Spotify tracks locally after first fetch. On subsequent runs, compare `snapshot_id` from `GET /me/playlists` to detect changes. Only call `GET /playlists/{id}/items` for playlists that have actually changed. Dramatically reduces Spotify API calls.
-- **Offline/cache-only mode** — `--offline` or `--cached` flag to skip Spotify entirely and sync from local cache. Useful when rate limited.
-- **Dry-run mode** — preview matches without creating/modifying Beatport playlists.
+- **Parallel matching** — sequential matching is the main bottleneck; parallel search would speed things up but risks hitting rate limits faster.
 
 ## Acknowledgements
 

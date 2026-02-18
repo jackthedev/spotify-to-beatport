@@ -92,6 +92,7 @@ class SpotifyClient(OAuthClient):
                     "id": item["id"],
                     "name": item["name"],
                     "track_count": track_info.get("total", 0),
+                    "snapshot_id": item.get("snapshot_id", ""),
                 })
             path, params = self._next_page(data)
         return display_name, playlists

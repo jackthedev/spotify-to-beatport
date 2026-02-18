@@ -16,6 +16,7 @@ AUTH_DIR = DATA_DIR / "auth"
 LOG_FILE = PROJECT_ROOT / "sync.log"
 PLAYLISTS_FILE = DATA_DIR / "playlists.json"
 UNMATCHED_FILE = DATA_DIR / "unmatched.json"
+TRACK_CACHE_FILE = DATA_DIR / "track_cache.json"
 
 
 def _ensure_dirs():
@@ -112,3 +113,27 @@ def save_unmatched(data: dict):
     """Persist the unmatched tracks record to disk."""
     _ensure_dirs()
     UNMATCHED_FILE.write_text(json.dumps(data, indent=2))
+
+
+# --- Track cache ---
+
+def load_track_cache() -> dict:
+    """Load the cached Spotify tracks keyed by playlist ID."""
+    _ensure_dirs()
+    if TRACK_CACHE_FILE.exists():
+        return json.loads(TRACK_CACHE_FILE.read_text())
+    return {}
+
+
+def save_track_cache(cache: dict):
+    """Persist the track cache to disk."""
+    _ensure_dirs()
+    TRACK_CACHE_FILE.write_text(json.dumps(cache, indent=2))
+
+
+def clear_playlist_cache(spotify_playlist_id: str):
+    """Remove one playlist's entry from the track cache."""
+    cache = load_track_cache()
+    if spotify_playlist_id in cache:
+        del cache[spotify_playlist_id]
+        save_track_cache(cache)

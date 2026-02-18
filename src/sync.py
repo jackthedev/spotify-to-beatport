@@ -4,7 +4,7 @@ import io
 from typing import Callable
 
 from .beatport import BeatportClient
-from .config import save_unmatched, load_unmatched
+from .config import save_unmatched, load_unmatched, load_track_cache, save_track_cache
 from .matcher import match_track
 from .spotify import SpotifyClient
 
@@ -15,8 +15,39 @@ def _log(msg: str, log_buf: io.StringIO | None):
         log_buf.write(msg + "\n")
 
 
-def sync_playlist(
+def get_tracks_with_cache(
     spotify: SpotifyClient,
+    spotify_playlist_id: str,
+    current_snapshot_id: str,
+    on_status: Callable[[str], None] | None = None,
+) -> tuple[list[dict], bool]:
+    """Fetch tracks, using cache when the playlist hasn't changed.
+
+    Returns (tracks, from_cache). Compares current_snapshot_id against
+    the cached value — on match, returns cached tracks with zero API calls.
+    """
+    cache = load_track_cache()
+    cached = cache.get(spotify_playlist_id)
+
+    if cached and current_snapshot_id and cached.get("snapshot_id") == current_snapshot_id:
+        return cached["tracks"], True
+
+    # Cache miss — fetch from Spotify
+    if on_status:
+        on_status("Fetching tracks from Spotify...")
+    tracks = spotify.get_playlist_tracks(spotify_playlist_id)
+
+    # Update cache
+    cache[spotify_playlist_id] = {
+        "snapshot_id": current_snapshot_id,
+        "tracks": tracks,
+    }
+    save_track_cache(cache)
+    return tracks, False
+
+
+def sync_playlist(
+    spotify: SpotifyClient | None,
     beatport: BeatportClient,
     spotify_playlist_id: str,
     beatport_playlist_name: str,
@@ -24,6 +55,7 @@ def sync_playlist(
     log_buf: io.StringIO | None = None,
     on_progress: Callable[[int, int], None] | None = None,
     on_status: Callable[[str], None] | None = None,
+    cached_tracks: list[dict] | None = None,
 ) -> dict:
     """Sync a single Spotify playlist to Beatport.
 
@@ -37,9 +69,14 @@ def sync_playlist(
         if on_status:
             on_status(msg)
 
-    # 1. Fetch Spotify tracks
-    _status("Fetching tracks from Spotify...")
-    sp_tracks = spotify.get_playlist_tracks(spotify_playlist_id)
+    # 1. Use cached tracks or fetch from Spotify
+    if cached_tracks is not None:
+        sp_tracks = cached_tracks
+    elif spotify is not None:
+        _status("Fetching tracks from Spotify...")
+        sp_tracks = spotify.get_playlist_tracks(spotify_playlist_id)
+    else:
+        raise ValueError("Either spotify client or cached_tracks must be provided")
     _log(f"Found {len(sp_tracks)} tracks on Spotify", log_buf)
 
     # 2. Delete existing Beatport playlist if it exists

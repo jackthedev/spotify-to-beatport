@@ -13,6 +13,9 @@ from src.config import (
     load_unmatched,
     save_unmatched,
     get_credentials,
+    load_track_cache,
+    save_track_cache,
+    clear_playlist_cache,
 )
 
 
@@ -26,6 +29,7 @@ def config_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(config_mod, "AUTH_DIR", tmp_path / "auth")
     monkeypatch.setattr(config_mod, "PLAYLISTS_FILE", tmp_path / "playlists.json")
     monkeypatch.setattr(config_mod, "UNMATCHED_FILE", tmp_path / "unmatched.json")
+    monkeypatch.setattr(config_mod, "TRACK_CACHE_FILE", tmp_path / "track_cache.json")
     return tmp_path
 
 
@@ -82,6 +86,39 @@ class TestUnmatched:
         data = {"My Playlist": [{"name": "Track", "artists": ["Artist"]}]}
         save_unmatched(data)
         assert load_unmatched() == data
+
+
+# --- Track cache ---
+
+class TestTrackCache:
+    def test_load_empty(self, config_dir):
+        assert load_track_cache() == {}
+
+    def test_save_and_load(self, config_dir):
+        cache = {
+            "sp_pl_1": {
+                "snapshot_id": "abc123",
+                "tracks": [{"spotify_id": "t1", "name": "Track A", "artists": ["Artist"], "album": "", "duration_ms": 0}],
+            }
+        }
+        save_track_cache(cache)
+        assert load_track_cache() == cache
+
+    def test_clear_existing(self, config_dir):
+        cache = {
+            "sp_pl_1": {"snapshot_id": "abc", "tracks": []},
+            "sp_pl_2": {"snapshot_id": "def", "tracks": []},
+        }
+        save_track_cache(cache)
+        clear_playlist_cache("sp_pl_1")
+        result = load_track_cache()
+        assert "sp_pl_1" not in result
+        assert "sp_pl_2" in result
+
+    def test_clear_missing_is_noop(self, config_dir):
+        save_track_cache({"sp_pl_1": {"snapshot_id": "abc", "tracks": []}})
+        clear_playlist_cache("nonexistent")  # should not raise
+        assert "sp_pl_1" in load_track_cache()
 
 
 # --- Credentials ---
