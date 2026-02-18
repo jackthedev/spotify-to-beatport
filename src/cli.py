@@ -9,7 +9,7 @@ from datetime import datetime
 
 import click
 
-from .auth import ensure_authenticated
+from .auth import ensure_authenticated, RateLimitError
 from .config import get_credentials, load_playlists, save_playlists, load_unmatched, delete_token, LOG_FILE
 from .spotify import SpotifyClient
 from .beatport import BeatportClient
@@ -48,6 +48,11 @@ def _parse_selection(selection: str, max_index: int) -> list[int]:
     return indices
 
 
+def _plural(count: int, word: str) -> str:
+    """Return '1 playlist' or '2 playlists'."""
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
 @click.group()
 def cli():
     """Sync Spotify playlists to Beatport."""
@@ -84,6 +89,7 @@ def auth_beatport():
 
 def _add_playlists(spotify: SpotifyClient) -> list[dict]:
     """Interactive playlist selection flow. Returns newly added mappings."""
+    print_step("Loading your Spotify playlists...")
     display_name, playlists = spotify.get_playlists()
 
     if not playlists:
@@ -124,7 +130,7 @@ def _add_playlists(spotify: SpotifyClient) -> list[dict]:
         print_success(f"Added: {p['name']}")
 
     save_playlists(existing)
-    print_info(f"\n{added} playlist(s) added.")
+    print_info(f"\n{_plural(added, 'playlist')} added.")
 
     # Return the newly added mappings
     selected_ids = {playlists[i]["id"] for i in indices}
@@ -185,6 +191,8 @@ def _run_sync(playlists_to_sync: list[dict], spotify: SpotifyClient | None = Non
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     log_buf.write(f"Sync started at {timestamp}\n{'=' * 60}\n")
 
+    print_header(f"Sync — {_plural(len(playlists_to_sync), 'playlist')}")
+
     names = [m["spotify_name"] for m in playlists_to_sync]
     display = SyncDisplay(names)
     display.start()
@@ -236,9 +244,10 @@ def _run_sync(playlists_to_sync: list[dict], spotify: SpotifyClient | None = Non
         display.stop()
 
     save_playlists(all_playlists)
-    console.print()
+
+    print_header("Summary")
     console.print(sync_results_table(summary))
-    print_success("\nSync complete!")
+    print_success("Sync complete!")
     log_buf.write("\nSync complete!\n")
 
     LOG_FILE.write_text(log_buf.getvalue())
@@ -251,55 +260,87 @@ def _run_sync(playlists_to_sync: list[dict], spotify: SpotifyClient | None = Non
 @click.option("--pick", "-p", is_flag=True, default=False, help="Choose which saved playlist(s) to sync")
 def run(pick):
     """Auth, add playlists if needed, and sync — all in one step."""
+    try:
+        _run_flow(pick)
+    except RateLimitError as e:
+        print_warning(f"\n{e}")
+        print_info("Spotify Dev Mode has very aggressive rate limits.")
+        print_info("Your progress has been saved — just run the command again later.")
+
+
+def _run_flow(pick):
+    """Inner flow for the run command, separated so RateLimitError is caught cleanly."""
     # 1. Validate all .env credentials
     get_credentials()
 
-    # 2. Authenticate Spotify
-    print_step("Checking Spotify auth...")
+    # Wire rate-limit visibility so retries aren't silent
+    def _visible_retry(wait):
+        print_warning(f"Rate limited — retrying in {wait}s...")
+
+    # --- Authentication (compact — just a status line, not a full section) ---
     spotify = _spotify_client()
+    spotify.on_retry = _visible_retry
     if not ensure_authenticated(spotify):
         print_warning("Spotify token expired, re-authenticating...")
         delete_token("spotify")
         spotify = _spotify_client()
         spotify.authenticate()
-    print_success("Spotify ready.")
 
-    # 3. Authenticate Beatport
-    print_step("Checking Beatport auth...")
     beatport = _beatport_client()
+    beatport.on_retry = _visible_retry
     if not ensure_authenticated(beatport):
         print_warning("Beatport token expired, re-authenticating...")
         delete_token("beatport")
         beatport = _beatport_client()
         beatport.authenticate()
-    print_success("Beatport ready.")
 
-    # 4. Load saved playlists — offer to add more or start fresh
-    playlists_to_sync = load_playlists()
-    if not playlists_to_sync:
-        print_info("\nNo saved playlists — let's add some.")
+    print_info("[green]Spotify[/green] and [green]Beatport[/green] authenticated")
+
+    # --- Playlists ---
+    print_header("Playlists")
+    saved = load_playlists()
+
+    if not saved:
+        print_info("No saved playlists — let's add some.")
         playlists_to_sync = _add_playlists(spotify)
         if not playlists_to_sync:
             return
     else:
-        print_info(f"\n[bold]{len(playlists_to_sync)}[/bold] saved playlist(s)")
-        print_info("  1. Sync now")
-        print_info("  2. View saved playlists")
-        print_info("  3. Add more playlists")
-        choice = click.prompt("Choose", type=click.IntRange(1, 3), default=1)
-        if choice == 2:
-            console.print(status_table(playlists_to_sync))
-            if not click.confirm("\nSync these?", default=True):
-                return
-        elif choice == 3:
-            _add_playlists(spotify)
-            playlists_to_sync = load_playlists()
-            if not playlists_to_sync:
+        # Show saved playlists inline (no numbers — they're not selectable here)
+        for p in saved:
+            synced = p.get("beatport_playlist_id")
+            tag = "[green]synced[/green]" if synced else "[dim]not synced[/dim]"
+            print_info(f"  [dim]-[/dim] {p['spotify_name']}  {tag}")
+        console.print()
+        print_info("[bold]Actions[/bold]")
+        print_info("  1. Sync all")
+        print_info("  2. Add more playlists")
+        choice = click.prompt("Choose", type=click.IntRange(1, 2), default=1)
+
+        if choice == 1:
+            playlists_to_sync = saved
+        else:
+            newly_added = _add_playlists(spotify)
+            all_saved = load_playlists()
+            if not all_saved:
                 return
 
-    # 5. If --pick and multiple playlists, show picker
+            # Let the user choose what to sync after adding
+            if newly_added and len(all_saved) > len(newly_added):
+                console.print()
+                print_info(f"  1. Sync new only ({_plural(len(newly_added), 'playlist')})")
+                print_info(f"  2. Sync all ({_plural(len(all_saved), 'playlist')})")
+                sync_choice = click.prompt("Choose", type=click.IntRange(1, 2), default=1)
+                playlists_to_sync = newly_added if sync_choice == 1 else all_saved
+            else:
+                playlists_to_sync = all_saved
+
+    if not playlists_to_sync:
+        return
+
+    # --- Pick (if --pick flag and multiple playlists) ---
     if pick and len(playlists_to_sync) > 1:
-        print_header("Saved Playlists")
+        console.print()
         for i, p in enumerate(playlists_to_sync, 1):
             print_info(f"  {i}. {p['spotify_name']}")
         console.print()
@@ -310,7 +351,7 @@ def run(pick):
             return
         playlists_to_sync = [playlists_to_sync[i] for i in indices]
 
-    # 6. Sync
+    # --- Sync ---
     _run_sync(playlists_to_sync, spotify=spotify, beatport=beatport)
 
 

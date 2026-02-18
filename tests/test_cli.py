@@ -1,6 +1,6 @@
 """Tests for CLI helper functions."""
 
-from src.cli import _parse_selection
+from src.cli import _parse_selection, _plural
 
 
 class TestParseSelection:
@@ -24,3 +24,14 @@ class TestParseSelection:
 
     def test_single_value(self):
         assert _parse_selection("2", 3) == [1]
+
+
+class TestPlural:
+    def test_singular(self):
+        assert _plural(1, "playlist") == "1 playlist"
+
+    def test_plural(self):
+        assert _plural(3, "playlist") == "3 playlists"
+
+    def test_zero(self):
+        assert _plural(0, "playlist") == "0 playlists"

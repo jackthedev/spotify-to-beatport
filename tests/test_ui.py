@@ -1,6 +1,8 @@
-"""Tests for the Rich UI table builders."""
+"""Tests for the Rich UI table builders and live sync display."""
 
-from src.ui import playlist_table, status_table, unmatched_table, sync_results_table
+from unittest.mock import patch
+
+from src.ui import playlist_table, status_table, unmatched_table, sync_results_table, SyncDisplay
 
 
 class TestPlaylistTable:
@@ -72,3 +74,25 @@ class TestSyncResultsTable:
     def test_empty_results(self):
         table = sync_results_table([])
         assert table.row_count == 0
+
+
+class TestSyncDisplay:
+    def test_finish_playlist_sets_synced_message(self):
+        """finish_playlist should set the note to 'Synced to Beatport'."""
+        display = SyncDisplay(["Playlist A"])
+        # Don't actually start the Live display
+        display._live = type("FakeLive", (), {"update": lambda self, t: None, "start": lambda self: None, "stop": lambda self: None})()
+        display.begin_playlist("Playlist A")
+        display.set_status("Playlist A", "Adding 38 tracks to Beatport...")
+        display.finish_playlist("Playlist A")
+        assert display._states["Playlist A"]["message"] == "Synced to Beatport"
+        assert display._states["Playlist A"]["status"] == "done"
+
+    def test_finish_clears_stale_status(self):
+        """finish_playlist should replace any previous status message."""
+        display = SyncDisplay(["Playlist A"])
+        display._live = type("FakeLive", (), {"update": lambda self, t: None, "start": lambda self: None, "stop": lambda self: None})()
+        display.begin_playlist("Playlist A")
+        display.set_status("Playlist A", "rate limited, retrying in 30s")
+        display.finish_playlist("Playlist A")
+        assert display._states["Playlist A"]["message"] == "Synced to Beatport"

@@ -23,6 +23,8 @@ class SpotifyClient(OAuthClient):
     SERVICE_NAME = "spotify"
     TOKEN_URL = "https://accounts.spotify.com/api/token"
     API_BASE = "https://api.spotify.com/v1"
+    # Spotify Dev Mode has extremely aggressive rate limits — start slower
+    MIN_DELAY = 0.5
 
     def _build_refresh_request(self, refresh_token: str) -> tuple[dict, dict]:
         """Spotify PKCE refresh uses client_id only — no client_secret needed."""

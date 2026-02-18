@@ -61,7 +61,7 @@ For Beatport, the `client_id` comes from Beatport's API docs page. Visit `https:
 spotify-beatport run
 ```
 
-This single command handles everything: checks auth (re-authenticates if needed), lets you add playlists if none are saved, and syncs. A live table shows progress across all playlists.
+This single command handles everything: authenticates both services, shows your saved playlists, and lets you sync or add more. After adding new playlists you can choose to sync just the new ones or all of them. A live table shows progress across all playlists.
 
 To pick specific playlists to sync:
 
@@ -102,7 +102,7 @@ The matcher trusts your Spotify playlist -- if you have a live version, acappell
 
 ## Known issues
 
-- **Spotify rate limits** — Development Mode apps have a low rate limit. Syncing large playlists back-to-back can trigger 429s. The tool retries automatically, but you may need to wait a few minutes between runs.
+- **Spotify rate limits** — Development Mode apps have aggressive rate limits. The tool uses adaptive throttling (starts fast, slows down on 429s, speeds back up after sustained success) and retries automatically. If all retries are exhausted, you'll see a clear message with the time to try again. Progress is saved between runs.
 - **No parallel matching** — sequential only, since parallel requests would hit rate limits faster.
 
 ## TODO

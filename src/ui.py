@@ -142,15 +142,15 @@ class SyncDisplay:
             if s["status"] == "waiting":
                 progress = "[dim]—[/dim]"
                 elapsed = "[dim]—[/dim]"
-                status = "[dim]waiting[/dim]"
+                status = "[dim]WAITING[/dim]"
             elif s["status"] == "syncing":
                 progress = f"{s['current']}/{s['total']}"
                 elapsed = _format_elapsed(s["elapsed"])
-                status = "[cyan]syncing[/cyan]"
+                status = "[cyan]SYNCING[/cyan]"
             else:  # done
                 progress = f"{s['current']}/{s['total']}"
                 elapsed = _format_elapsed(s["elapsed"])
-                status = "[green]done[/green]"
+                status = "[green]DONE[/green]"
 
             table.add_row(name, progress, elapsed, status, note)
         return table
@@ -184,5 +184,6 @@ class SyncDisplay:
     def finish_playlist(self, name: str):
         """Mark a playlist as complete."""
         self._states[name]["status"] = "done"
+        self._states[name]["message"] = "Synced to Beatport"
         self._states[name]["elapsed"] = time.monotonic() - self._start_times[name]
         self._live.update(self._build_table())
