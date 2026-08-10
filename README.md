@@ -120,3 +120,7 @@ The matcher trusts your Spotify playlist -- if you have a live version, acappell
 ## Acknowledgements
 
 Beatport authentication approach inspired by [beets-beatport4](https://github.com/Samik081/beets-beatport4), which documented the Beatport API v4 auth flow.
+
+## License
+
+[MIT](LICENSE)
